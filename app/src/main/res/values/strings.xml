@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Ciclume</string>
+    <string name="brand_slogan">Seu tempo, no seu ritmo.</string>
+    <string name="welcome_title">Boas-vindas ao %1$s</string>
+</resources>

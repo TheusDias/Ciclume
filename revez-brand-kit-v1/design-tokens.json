@@ -1,0 +1,36 @@
+{
+  "brand": "Revez",
+  "version": "1.0",
+  "tagline": "Seu tempo, no seu ritmo.",
+  "scope": "Referência de marca; não substituir tokens funcionais existentes sem validação.",
+  "typography": {
+    "interface": "Manrope (existente)",
+    "wordmark": "Inter Display SemiBold convertido em contornos; não instalar outra fonte"
+  },
+  "colors": {
+    "brandEmerald": "#2ECC9A",
+    "brandMint": "#A6F3D3",
+    "brandDark": "#0B1413",
+    "symbolOnDark": [
+      "#5EEAD4",
+      "#2ECC9A"
+    ],
+    "symbolOnLight": [
+      "#007A65",
+      "#008B70"
+    ],
+    "wordmarkOnDark": "#EFF8F6",
+    "wordmarkOnLight": "#102624",
+    "launcherBackground": "#0B1413",
+    "splashBackgroundDark": "#0C1416",
+    "splashBackgroundLight": "#EDF3F1"
+  },
+  "layout": {
+    "headerSymbolSizeDpSuggested": 28,
+    "headerGapDpSuggested": 8,
+    "adaptiveLayerDp": 108,
+    "adaptiveSafeDiameterDp": 66,
+    "splashCanvasDp": 288,
+    "splashSafeDiameterDp": 192
+  }
+}

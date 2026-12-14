@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="drawable" name="revez_launch_symbol">@drawable/revez_splash_dark</item>
+    <color name="revez_launch_background">@color/emerald_dark_background</color>
+    <bool name="revez_launch_light_bars">false</bool>
+</resources>

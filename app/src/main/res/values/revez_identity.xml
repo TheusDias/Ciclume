@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="revez_launcher_emerald">#0B1413</color>
+    <color name="revez_launcher_amethyst">#100E17</color>
+    <color name="revez_amethyst_light_symbol_primary">#593796</color>
+    <color name="revez_amethyst_light_symbol_secondary">#7552AF</color>
+    <style name="AmethystPickerLight" parent="EmeraldPickerLight">
+        <item name="android:colorAccent">@color/revez_amethyst_light_symbol_primary</item>
+    </style>
+    <color name="revez_amethyst_dark_symbol_primary">#B8A0FF</color>
+    <color name="revez_amethyst_dark_symbol_secondary">#8B5CF6</color>
+    <style name="AmethystPickerDark" parent="EmeraldPickerDark">
+        <item name="android:colorAccent">@color/revez_amethyst_dark_symbol_primary</item>
+    </style>
+    <color name="revez_launcher_sapphire">#0D1420</color>
+    <color name="revez_sapphire_light_symbol_primary">#15558F</color>
+    <color name="revez_sapphire_light_symbol_secondary">#246EAF</color>
+    <style name="SapphirePickerLight" parent="EmeraldPickerLight">
+        <item name="android:colorAccent">@color/revez_sapphire_light_symbol_primary</item>
+    </style>
+    <color name="revez_sapphire_dark_symbol_primary">#93C5FD</color>
+    <color name="revez_sapphire_dark_symbol_secondary">#3B82F6</color>
+    <style name="SapphirePickerDark" parent="EmeraldPickerDark">
+        <item name="android:colorAccent">@color/revez_sapphire_dark_symbol_primary</item>
+    </style>
+    <color name="revez_launcher_graphite">#111113</color>
+    <color name="revez_graphite_light_symbol_primary">#3D3D48</color>
+    <color name="revez_graphite_light_symbol_secondary">#686873</color>
+    <style name="GraphitePickerLight" parent="EmeraldPickerLight">
+        <item name="android:colorAccent">@color/revez_graphite_light_symbol_primary</item>
+    </style>
+    <color name="revez_graphite_dark_symbol_primary">#E4E4E7</color>
+    <color name="revez_graphite_dark_symbol_secondary">#A1A1AA</color>
+    <style name="GraphitePickerDark" parent="EmeraldPickerDark">
+        <item name="android:colorAccent">@color/revez_graphite_dark_symbol_primary</item>
+    </style>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="RevezStartupBase" parent="Theme.EscalaDePlantões">
+        <item name="android:windowBackground">@drawable/revez_launch_window</item>
+        <item name="android:statusBarColor">@color/revez_launch_background</item>
+        <item name="android:navigationBarColor">@color/revez_launch_background</item>
+        <item name="android:windowLightStatusBar">@bool/revez_launch_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/revez_launch_light_bars</item>
+    </style>
+
+    <style name="RevezStartup" parent="RevezStartupBase" />
+</resources>
