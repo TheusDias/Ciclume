@@ -36,14 +36,14 @@ import java.time.YearMonth
 internal fun ShiftCalendar(
     schedule: ShiftSchedule,
     changes: ScheduleChanges,
-    onChange: (ScheduleChanges) -> Unit
+    onChange: (ScheduleChanges) -> Boolean
 ) {
     val context = LocalContext.current
     val pickerContext = emeraldPickerContext(context)
     val haptic = LocalHapticFeedback.current
     val colors = MaterialTheme.colorScheme
-    val now = rememberShiftTime()
-    val today = now.toLocalDate()
+    val now = rememberShiftInstant()
+    val today = schedule.config.local(now).toLocalDate()
     var shownMonthText by rememberSaveable { mutableStateOf(YearMonth.from(today).toString()) }
     var selectedDayText by rememberSaveable { mutableStateOf(today.toString()) }
     var editingStartText by rememberSaveable { mutableStateOf<String?>(null) }
@@ -52,6 +52,7 @@ internal fun ShiftCalendar(
     var sharing by rememberSaveable { mutableStateOf(false) }
     var showingDay by rememberSaveable { mutableStateOf(false) }
     var restoreError by rememberSaveable(selectedDayText) { mutableStateOf<String?>(null) }
+    val writeError = "Não foi possível salvar a alteração. Tente novamente."
     val month = YearMonth.parse(shownMonthText)
     val selectedDay = LocalDate.parse(selectedDayText)
 
@@ -62,6 +63,7 @@ internal fun ShiftCalendar(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        Text("Escala ${schedule.config.regime.label}", style = MaterialTheme.typography.labelMedium)
         ShiftOverview(schedule, now) {
             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
             selectDay(it, openDetails = true)
@@ -84,7 +86,7 @@ internal fun ShiftCalendar(
                 ).show()
             },
             onDayClick = { selectDay(it, openDetails = true) },
-            onToday = { selectDay(LocalDate.now()) },
+            onToday = { selectDay(LocalDate.now(schedule.config.zone)) },
             onShare = { sharing = true }
         )
     }
@@ -95,13 +97,14 @@ internal fun ShiftCalendar(
             schedule = schedule,
             restoreError = restoreError,
             onDismiss = { showingDay = false },
-            onEdit = { editingStartText = it.toString() },
-            onRemove = { removingStartText = it.toString() },
+            onEdit = { editingStartText = it.id },
+            onRemove = { removingStartText = it.id },
             onRestoreDayOff = { original ->
-                if (schedule.isAvailable(schedule.dayOffStart(original))) {
-                    restoreError = null
-                    onChange(changes.copy(daysOff = changes.daysOff - original))
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                if (schedule.canRestore(original, keepMove = true)) {
+                    restoreError = if (onChange(changes.copy(daysOff = changes.daysOff - original))) {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        null
+                    } else writeError
                 } else {
                     restoreError = "Remarque ou remova o plantão que coincide com esse horário para desfazer a folga."
                 }
@@ -110,9 +113,20 @@ internal fun ShiftCalendar(
         )
     }
     if (addingExtra || editingStartText != null) {
-        val start = editingStartText?.let(LocalDateTime::parse)
-        val extra = start == null || schedule.isExtra(start)
-        val original = start?.let(schedule::originalStart)
+        val occurrence = schedule.occurrencesOn(selectedDay).firstOrNull { it.id == editingStartText }
+        val start = occurrence?.let { schedule.config.local(it.start) }
+        val extra = occurrence?.extra ?: true
+        val original = occurrence?.origin
+        var editError by rememberSaveable(editingStartText) { mutableStateOf<String?>(null) }
+        var duration by rememberSaveable(editingStartText) {
+            mutableStateOf(hoursInput(occurrence?.minutes ?: schedule.defaultExtraMinutes))
+        }
+        val minutes = if (extra) parseHours(duration) else occurrence?.minutes
+        val keepsLegacyExtra = occurrence?.let {
+            it.extra && schedule.config.recurrence == Recurrence.Legacy12x36 &&
+                it.origin !in changes.extraMinutes && minutes == it.minutes
+        } == true
+        val elapsedExtra = extra && !keepsLegacyExtra
         val dismiss = {
             editingStartText = null
             addingExtra = false
@@ -135,42 +149,74 @@ internal fun ShiftCalendar(
                             extra -> "Editar plantão extra"
                             else -> "Trocar plantão"
                         },
-                        instructions = if (extra) "Informe quando começa o plantão extra de $SHIFT_HOURS horas."
+                        instructions = if (extra) "Informe a data e o horário de entrada."
                             else "Escolha a nova data e hora de início deste plantão.",
                         saveLabel = if (extra) "Salvar extra" else "Salvar troca",
-                        restore = original?.takeIf { !extra && it != start },
+                        leadingFields = {
+                            if (extra) HoursField("Duração em horas (ex.: 8 ou 8:30)", duration) { duration = it }
+                        },
+                        restore = occurrence?.takeIf(schedule::isMoved)?.let { shifted ->
+                            {
+                                when {
+                                    !schedule.canRestore(shifted.origin, keepMove = false) ->
+                                        editError = "O horário original coincide com outro plantão."
+                                    !onChange(changes.copy(moves = changes.moves - shifted.origin)) ->
+                                        editError = writeError
+                                    else -> {
+                                        val restored = checkNotNull(schedule.originalOccurrence(shifted.origin))
+                                        selectDay(schedule.config.local(restored.start).toLocalDate(), openDetails = true)
+                                        dismiss()
+                                    }
+                                }
+                            }
+                        },
+                        preview = { destination ->
+                            minutes?.let { ShiftTimePreview(destination, end = schedule.config.local(
+                                schedule.proposedEnd(destination, it, elapsedExtra))) }
+                        },
                         validate = { destination ->
-                            if (schedule.isAvailable(destination, ignoring = start)) null
-                            else "Esse horário coincide com outro plantão. Escolha outro horário."
+                            when {
+                                minutes == null -> "Informe uma duração de até $MAX_SHIFT_HOURS horas."
+                                schedule.config.zone.rules.getValidOffsets(destination).isEmpty() ->
+                                    "Esse horário não existe no fuso da escala. Escolha outro horário."
+                                schedule.isAvailable(destination, minutes = minutes, ignoringId = occurrence?.id, extra = elapsedExtra) -> null
+                                else -> "Esse horário coincide com outro plantão. Escolha outro horário."
+                            }
                         },
                         warning = { destination ->
-                            if (extra) schedule.shortestNearbyGap(destination, ignoring = start)?.let { minutes ->
+                            minutes?.let { length -> schedule.shortestNearbyGap(destination, minutes = length, ignoringId = occurrence?.id, extra = elapsedExtra) }?.let { minutes ->
                                 val interval = if (minutes == 0L) "sem intervalo" else "com ${durationLabel(minutes)} de intervalo"
                                 "Intervalo curto: este plantão ficaria $interval em relação a outro turno. Confira antes de salvar."
-                            } else null
+                            }
                         },
                         onCancel = dismiss,
                         onSave = { date, time ->
                             val destination = checkNotNull(shiftReference(date, time))
                             val updated = when {
-                                start == null -> changes.copy(extras = changes.extras + destination)
-                                extra -> changes.copy(extras = changes.extras - start + destination)
-                                original == destination -> changes.copy(moves = changes.moves - original)
+                                extra -> changes.copy(
+                                    extras = changes.extras - setOfNotNull(original) + destination,
+                                    extraMinutes = (changes.extraMinutes - setOfNotNull(original)) +
+                                        if (keepsLegacyExtra) emptyMap() else mapOf(destination to checkNotNull(minutes))
+                                )
                                 else -> changes.copy(moves = changes.moves + (checkNotNull(original) to destination))
                             }
-                            restoreError = null
-                            onChange(updated)
-                            selectDay(destination.toLocalDate(), openDetails = true)
-                            dismiss()
+                            if (onChange(updated)) {
+                                restoreError = null
+                                selectDay(destination.toLocalDate(), openDetails = true)
+                                dismiss()
+                            } else editError = writeError
                         }
                     )
+                    editError?.let { Text(it, color = colors.error) }
                 }
             }
         }
     }
     removingStartText?.let {
-        val start = LocalDateTime.parse(it)
-        val extra = schedule.isExtra(start)
+        val occurrence = schedule.occurrencesOn(selectedDay).firstOrNull { shift -> shift.id == it }
+            ?: return@let
+        val start = schedule.config.local(occurrence.start)
+        val extra = occurrence.extra
         val title = if (extra) "Remover extra" else "Marcar folga"
         EmeraldDialog(
             title = title,
@@ -179,13 +225,15 @@ internal fun ShiftCalendar(
             confirmLabel = title,
             accent = if (extra) LocalShiftColors.current.extra else LocalShiftColors.current.dayOff,
             onConfirm = {
-                restoreError = null
-                onChange(
-                    if (extra) changes.copy(extras = changes.extras - start)
-                    else changes.copy(daysOff = changes.daysOff + schedule.originalStart(start))
+                val saved = onChange(
+                    if (extra) changes.copy(extras = changes.extras - occurrence.origin, extraMinutes = changes.extraMinutes - occurrence.origin)
+                    else changes.copy(daysOff = changes.daysOff + occurrence.origin)
                 )
-                if (!extra) selectDay(start.toLocalDate(), openDetails = true)
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                restoreError = if (saved) null else writeError
+                if (saved) {
+                    if (!extra) selectDay(start.toLocalDate(), openDetails = true)
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                }
                 removingStartText = null
             }
         ) {
@@ -194,7 +242,7 @@ internal fun ShiftCalendar(
                     if (extra) "Este plantão extra será retirado da escala."
                     else "Este plantão sairá da sua escala pessoal e do total de horas previstas. Os demais plantões seguem o ciclo normal. Você pode desfazer a folga nos detalhes do dia."
                 )
-                ShiftTimePreview(start, title = "Plantão afetado")
+                ShiftTimePreview(start, title = "Plantão afetado", end = schedule.config.local(occurrence.end))
             }
         }
     }
@@ -207,17 +255,18 @@ internal fun ShiftCalendar(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                 listOf(
-                    Triple(false, "Plantões do mês", "Envie a lista com os horários de cada turno."),
-                    Triple(true, "Dias sem plantão", "Inclui só dias sem horas de plantão. Dias apenas com saída ficam de fora.")
-                ).forEach { (daysOff, label, description) ->
+                    Triple(0, "Plantões do mês", "Envie a lista com os horários de cada turno."),
+                    Triple(1, "Dias sem plantão", "Inclui só dias sem horas de plantão. Dias apenas com saída ficam de fora."),
+                    Triple(2, "Dias sem entrada", "Inclui dias com saída ou continuação de um turno anterior.")
+                ).forEach { (option, label, description) ->
                     EmeraldAction(
-                        if (daysOff) Glyph.Rest else Glyph.Calendar,
+                        if (option == 1) Glyph.Rest else Glyph.Calendar,
                         label,
                         description,
                         onClick = {
                             sharing = false
                             val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                .putExtra(Intent.EXTRA_TEXT, shareSchedule(schedule, month, daysOff))
+                                .putExtra(Intent.EXTRA_TEXT, shareSchedule(schedule, month, daysOff = option == 1, noEntry = option == 2))
                             context.startActivity(Intent.createChooser(send, "Compartilhar escala"))
                         }
                     )

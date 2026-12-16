@@ -42,14 +42,14 @@ internal fun ShiftDaySheet(
     schedule: ShiftSchedule,
     restoreError: String?,
     onDismiss: () -> Unit,
-    onEdit: (LocalDateTime) -> Unit,
-    onRemove: (LocalDateTime) -> Unit,
+    onEdit: (ShiftOccurrence) -> Unit,
+    onRemove: (ShiftOccurrence) -> Unit,
     onRestoreDayOff: (LocalDateTime) -> Unit,
     onAddExtra: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val status = LocalShiftColors.current
-    val shifts = schedule.shiftsOn(day)
+    val shifts = schedule.occurrencesOn(day)
     val daysOff = schedule.daysOffOn(day)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -89,20 +89,22 @@ internal fun ShiftDaySheet(
             if (shifts.isEmpty() && daysOff.isEmpty()) {
                 DayMessage(Glyph.Today, "Dia livre", "Sem horas de plantão neste dia.", colors.onSurfaceVariant)
             }
-            shifts.forEachIndexed { index, start ->
+            shifts.forEachIndexed { index, occurrence ->
+                val start = schedule.config.local(occurrence.start)
                 if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                val original = schedule.originalStart(start)
-                val moved = original != start
-                val extra = schedule.isExtra(start)
+                val original = schedule.originLocal(occurrence.origin)
+                val moved = schedule.isMoved(occurrence)
+                val extra = occurrence.extra
                 if (start.toLocalDate() < day) {
                     DayMessage(
                         Glyph.Exit,
-                        "Saída de um plantão anterior",
+                        if (schedule.config.local(occurrence.end).toLocalDate() == day) "Saída de um plantão anterior"
+                        else "Continuação de um plantão anterior",
                         "Começou em ${start.format(shiftDateFormat)} às ${start.format(shiftTimeFormat)}.",
                         colors.primary
                     )
                 }
-                ShiftBadges(schedule, start, showRegular = true)
+                ShiftBadges(schedule, start, showRegular = true, occurrence = occurrence)
                 if (moved) {
                     Text(
                         "Horário original: ${original.format(shiftDateFormat)} às ${original.format(shiftTimeFormat)}",
@@ -110,7 +112,7 @@ internal fun ShiftDaySheet(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                ShiftTimes(start, entryLabel = if (moved) "Nova entrada" else "Entrada")
+                ShiftTimes(start, entryLabel = if (moved) "Nova entrada" else "Entrada", end = schedule.config.local(occurrence.end))
                 EmeraldAction(
                     Glyph.Swap,
                     when {
@@ -118,8 +120,8 @@ internal fun ShiftDaySheet(
                         moved -> "Editar troca"
                         else -> "Trocar plantão"
                     },
-                    "Altere a data ou o horário de início.",
-                    onClick = { closeThen { onEdit(start) } },
+                    if (extra) "Altere a entrada ou a duração." else "Altere a data ou o horário de início.",
+                    onClick = { closeThen { onEdit(occurrence) } },
                     tint = if (extra) status.extra else status.moved,
                     compact = true
                 )
@@ -127,7 +129,7 @@ internal fun ShiftDaySheet(
                     Glyph.Rest,
                     if (extra) "Remover extra" else "Marcar folga",
                     if (extra) "Retire este plantão extra do calendário." else "Retire este turno da sua escala pessoal.",
-                    onClick = { closeThen { onRemove(start) } },
+                    onClick = { closeThen { onRemove(occurrence) } },
                     tint = if (extra) status.extra else status.dayOff,
                     compact = true
                 )
@@ -155,7 +157,7 @@ internal fun ShiftDaySheet(
             EmeraldAction(
                 Glyph.Plus,
                 "Adicionar plantão extra",
-                "Inclua um turno avulso de $SHIFT_HOURS horas.",
+                "Informe a entrada e a duração de um turno avulso.",
                 onClick = { closeThen(onAddExtra) },
                 tint = status.extra,
                 compact = true

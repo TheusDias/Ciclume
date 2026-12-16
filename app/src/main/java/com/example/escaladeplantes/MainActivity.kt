@@ -67,7 +67,6 @@ import com.example.escaladeplantes.ui.EmeraldAction
 import com.example.escaladeplantes.ui.EmeraldDialog
 import com.example.escaladeplantes.ui.EmeraldIconButton
 import com.example.escaladeplantes.ui.Glyph
-import com.example.escaladeplantes.ui.IconTile
 import com.example.escaladeplantes.ui.RevezHeader
 import com.example.escaladeplantes.ui.emeraldPickerContext
 import com.example.escaladeplantes.ui.theme.BrandIdentity
@@ -92,6 +91,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val preferences = SchedulePreferences(this)
         val savedDate = preferences.date
+        val savedConfig = preferences.config()
         val savedTime = preferences.time
         val launcher = LauncherIcons(this)
         val storedAppearance = preferences.appearance
@@ -121,16 +121,21 @@ class MainActivity : ComponentActivity() {
                     ShiftScreen(
                         savedDate = savedDate,
                         savedTime = savedTime,
-                        onSave = { date, time ->
-                            preferences.saveReference(date, time)
-                            reminders.reschedule()
+                        savedConfig = savedConfig,
+                        persistConfig = { config ->
+                            val saved = preferences.saveConfig(config)
+                            if (saved) reminders.reschedule()
+                            saved
+                        },
+                        previousConfigs = preferences::previousConfigs,
+                        loadConfigChanges = preferences::loadChanges,
+                        dataIssue = preferences::dataIssue,
+                        saveConfigChanges = { config, changes ->
+                            preferences.saveChanges(config, changes).also { saved ->
+                                if (saved) reminders.reschedule()
+                            }
                         },
                         modifier = Modifier.padding(innerPadding),
-                        loadChanges = preferences::loadChanges,
-                        saveChanges = { reference, changes ->
-                            preferences.saveChanges(reference, changes)
-                            reminders.reschedule()
-                        },
                         appearance = { back ->
                             AppearanceScreen(appearance, darkTheme, launcher.supportsSwitching, back) { update, icon ->
                                 val previousMode = appearance.mode
@@ -236,7 +241,7 @@ private fun SettingsScreen(
     if (onEditScale != null) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
             Text("Minha escala", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            EmeraldAction(Glyph.Calendar, "Editar escala", "Altere o plantão de referência.", onClick = onEditScale)
+            EmeraldAction(Glyph.Calendar, "Minha escala", "Veja ou altere seu regime e a referência.", onClick = onEditScale)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
@@ -300,19 +305,29 @@ private fun ReminderSettings(
 internal fun ShiftScreen(
     savedDate: String,
     savedTime: String,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     loadChanges: (LocalDateTime) -> ScheduleChanges = { ScheduleChanges() },
     saveChanges: (LocalDateTime, ScheduleChanges) -> Unit = { _, _ -> },
+    savedConfig: ScheduleConfig? = shiftReference(savedDate, savedTime)?.let { ScheduleConfig(it) },
+    persistConfig: (ScheduleConfig) -> Boolean = { config ->
+        onSave(config.reference.format(shiftDateFormat), config.reference.format(shiftTimeFormat))
+        true
+    },
+    previousConfigs: () -> List<ScheduleConfig> = { emptyList() },
+    loadConfigChanges: (ScheduleConfig) -> ScheduleChanges = { loadChanges(it.reference) },
+    saveConfigChanges: (ScheduleConfig, ScheduleChanges) -> Boolean = { config, changes ->
+        saveChanges(config.reference, changes)
+        true
+    },
+    dataIssue: (ScheduleConfig?) -> String? = { null },
     appearance: @Composable (() -> Unit) -> Unit = {},
     settings: @Composable ((() -> Unit)?, () -> Unit, () -> Unit) -> Unit = { _, _, _ -> }
 ) {
-    var referenceDate by rememberSaveable { mutableStateOf(savedDate) }
-    var referenceTime by rememberSaveable { mutableStateOf(savedTime) }
-    val reference = shiftReference(referenceDate, referenceTime)
-    var changes by remember(reference) {
-        mutableStateOf(reference?.let(loadChanges) ?: ScheduleChanges())
-    }
+    var currentValue by rememberSaveable { mutableStateOf(savedConfig?.encode()) }
+    val current = remember(currentValue) { currentValue?.let(ScheduleConfig::decode) }
+    var changes by remember(current?.cycleId) { mutableStateOf(current?.let(loadConfigChanges) ?: ScheduleChanges()) }
+    var storageError by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var showingSettings by rememberSaveable { mutableStateOf(false) }
     var showingAppearance by rememberSaveable { mutableStateOf(false) }
@@ -330,19 +345,20 @@ internal fun ShiftScreen(
         }
     }
 
-    fun commit(newReference: LocalDateTime) {
-        val date = newReference.format(shiftDateFormat)
-        val time = newReference.format(shiftTimeFormat)
-        onSave(date, time)
-        referenceDate = date
-        referenceTime = time
+    fun commit(config: ScheduleConfig) {
+        if (!persistConfig(config)) {
+            storageError = true
+            return
+        }
+        storageError = false
+        currentValue = config.encode()
         screenState.removeState("form")
         editing = false
         onboardingStarted = false
         pendingReference = null
     }
 
-    BackHandler(showingSettings || editing || (reference == null && onboardingStarted)) {
+    BackHandler(showingSettings || editing || (current == null && onboardingStarted)) {
         when {
             showingAppearance -> showingAppearance = false
             showingSettings -> showingSettings = false
@@ -354,26 +370,29 @@ internal fun ShiftScreen(
         val screen = when {
             showingAppearance -> "appearance"
             showingSettings -> "settings"
-            editing || (reference == null && onboardingStarted) -> "form"
-            reference == null -> "welcome"
+            editing || (current == null && onboardingStarted) -> "form"
+            current == null -> "welcome"
             else -> "calendar"
         }
         screenState.SaveableStateProvider(screen) {
+          val scrollState = rememberScrollState()
           Column(
             modifier = Modifier
                 .widthIn(max = Space.ContentWidth)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(start = Space.Lg, top = Space.Md, end = Space.Lg, bottom = Space.Xl),
             verticalArrangement = Arrangement.spacedBy(if (screen == "calendar") Space.Sm else Space.Lg)
           ) {
+            val issue = remember(current, changes) { dataIssue(current) }
+            if (issue != null) Text(issue, color = MaterialTheme.colorScheme.error)
             if (showingAppearance) {
                 appearance { showingAppearance = false }
                 return@Column
             }
             if (showingSettings) {
                 settings(
-                    if (reference != null) {
+                    if (current != null) {
                         { showingSettings = false; editing = true }
                     } else null,
                     { showingSettings = false },
@@ -395,50 +414,31 @@ internal fun ShiftScreen(
                     border = BorderStroke(Space.Stroke, colors.outlineVariant)
                 ) {
                     Column(Modifier.padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Md)) {
-                        IconTile(Glyph.Calendar, colors.primary)
-                        ReferenceForm(
-                            initialDate = referenceDate,
-                            initialTime = referenceTime,
-                            heading = if (editing) "Editar escala 12×36" else "Configure sua escala 12×36",
-                            instructions = "Use a data e a hora de início de um plantão que você conhece. Esse é o plantão de referência para repetir o ciclo de 12 horas de trabalho e 36 de folga.",
-                            onCancel = ::closeForm,
-                            saveLabel = if (editing) "Salvar escala" else "Abrir calendário",
-                            preview = { candidate ->
-                                val candidateChanges = remember(candidate) { loadChanges(candidate) }
-                                ReferencePreview(candidate, candidateChanges)
-                                if (reference != null && cycleSuffix(candidate) != cycleSuffix(reference)) {
-                                    Text(
-                                        "Ciclo atual: ${changes.describe()}. Novo ciclo: ${candidateChanges.describe()}. " +
-                                            "Cada ciclo guarda seus próprios registros.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            onSave = { date, time ->
-                                val candidate = checkNotNull(shiftReference(date, time))
-                                if (reference != null && cycleSuffix(candidate) != cycleSuffix(reference)) {
-                                    pendingReference = candidate.toString()
-                                } else {
-                                    commit(candidate)
-                                }
+                        ScheduleEditor(current, ::closeForm, previousConfigs, loadConfigChanges, { scrollState.scrollTo(0) }) { candidate ->
+                            if (current != null && (candidate.cycleId != current.cycleId || candidate.regime != current.regime)) {
+                                pendingReference = candidate.encode()
+                            } else {
+                                commit(candidate)
                             }
-                        )
+                        }
+                        if (storageError) Text("Não foi possível salvar a escala. Tente novamente.",
+                            color = colors.error)
                     }
                 }
             } else {
-                val current = checkNotNull(reference)
-                val schedule = remember(current, changes) { ShiftSchedule(current, changes) }
+                val config = checkNotNull(current)
+                val schedule = remember(config, changes) { ShiftSchedule(config, changes) }
                 ShiftCalendar(schedule, changes) { updated ->
-                    changes = updated
-                    saveChanges(current, updated)
+                    saveConfigChanges(config, updated).also { saved ->
+                        if (saved) changes = updated
+                    }
                 }
             }
           }
         }
     }
-    pendingReference?.let(LocalDateTime::parse)?.let { candidate ->
-        val candidateChanges = remember(candidate) { loadChanges(candidate) }
+    pendingReference?.let(ScheduleConfig::decode)?.let { candidate ->
+        val candidateChanges = remember(candidate) { loadConfigChanges(candidate) }
         EmeraldDialog(
             title = "Alterar o ciclo da escala?",
             glyph = Glyph.Calendar,
@@ -447,9 +447,11 @@ internal fun ShiftScreen(
             onConfirm = { commit(candidate) }
         ) {
             Text(
-                "Ciclo atual: ${changes.describe()}. Esses registros continuam guardados e reaparecem quando você voltar à referência anterior. " +
-                    "Ao mudar, serão exibidos os registros do novo ciclo: ${candidateChanges.describe()}."
+                "Ciclo atual: ${changes.describe()}. Esses registros continuam guardados e reaparecem quando você voltar ao mesmo ciclo. " +
+                    "O calendário passará a usar ${candidate.regime.label}, com ${candidateChanges.describe()}."
             )
+            if (storageError) Text("Não foi possível salvar a escala. Tente novamente.",
+                color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -460,21 +462,24 @@ internal fun ReferenceForm(
     initialTime: String,
     onCancel: (() -> Unit)?,
     onSave: (String, String) -> Unit,
-    heading: String? = "Escala 12×36",
+    heading: String? = "Minha escala",
     instructions: String = "Informe a data e a hora de início de um plantão da sua escala.",
     saveLabel: String = "Salvar escala",
     validate: (LocalDateTime) -> String? = { null },
     warning: (LocalDateTime) -> String? = { null },
     preview: @Composable (LocalDateTime) -> Unit = { ShiftTimePreview(it) },
-    restore: LocalDateTime? = null
+    dateOnly: Boolean = false,
+    leadingFields: @Composable () -> Unit = {},
+    restore: (() -> Unit)? = null
 ) {
     var date by rememberSaveable { mutableStateOf(initialDate) }
     var time by rememberSaveable { mutableStateOf(initialTime) }
     var submitted by rememberSaveable { mutableStateOf(false) }
-    val candidate = shiftReference(date, time)
+    val effectiveTime = if (dateOnly) "00:00" else time
+    val candidate = shiftReference(date, effectiveTime)
     val scheduleError = candidate?.let(validate)
     val dateError = submitted && parseShiftDate(date) == null
-    val timeError = submitted && parseShiftTime(time) == null
+    val timeError = !dateOnly && submitted && parseShiftTime(time) == null
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -484,6 +489,7 @@ internal fun ReferenceForm(
         Text(heading, Modifier.semantics { this.heading() }, style = MaterialTheme.typography.headlineSmall)
     }
     Text(instructions, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    leadingFields()
 
     OutlinedTextField(
         value = date,
@@ -514,7 +520,7 @@ internal fun ReferenceForm(
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    if (!dateOnly) OutlinedTextField(
         value = time,
         onValueChange = {
             time = it
@@ -574,7 +580,7 @@ internal fun ReferenceForm(
     }
     Button(
         onClick = {
-            submit(date, time)
+            submit(date, effectiveTime)
         },
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth().heightIn(min = Space.Touch)
@@ -585,11 +591,7 @@ internal fun ReferenceForm(
         OutlinedButton(
             modifier = Modifier.fillMaxWidth().heightIn(min = Space.Touch),
             shape = MaterialTheme.shapes.medium,
-            onClick = {
-                date = restore.format(shiftDateFormat)
-                time = restore.format(shiftTimeFormat)
-                submit(date, time)
-            }
+            onClick = restore
         ) { Text("Restaurar horário original") }
     }
     if (onCancel != null) {
@@ -604,4 +606,3 @@ private fun ShiftScreenPreview() {
         ShiftScreen(savedDate = "", savedTime = "", onSave = { _, _ -> })
     }
 }
-

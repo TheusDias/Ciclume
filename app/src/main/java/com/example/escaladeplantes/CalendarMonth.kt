@@ -69,6 +69,7 @@ internal fun calendarDateLabel(day: LocalDate): String =
 internal enum class DayMark(val label: String, val description: String) {
     Entry("Início", "Início de plantão"),
     Exit("Saída", "Saída de plantão"),
+    Continuing("Em andamento", "Plantão continua neste dia"),
     Empty("Sem plantão", "Sem horas de plantão neste dia"),
     Moved("Remarcado", "Plantão remarcado"),
     Extra("Extra", "Plantão extra"),
@@ -206,12 +207,18 @@ private fun MonthGrid(
                     } else {
                         val day = month.atDay(number)
                         val marks = remember(schedule, day) {
-                            val shifts = schedule.shiftsOn(day)
+                            val shifts = schedule.occurrencesOn(day)
                             buildList {
-                                if (shifts.any { it.toLocalDate() == day }) add(DayMark.Entry)
-                                if (shifts.any { it.toLocalDate() != day }) add(DayMark.Exit)
-                                if (shifts.any { schedule.originalStart(it) != it }) add(DayMark.Moved)
-                                if (shifts.any(schedule::isExtra)) add(DayMark.Extra)
+                                if (shifts.any { schedule.config.local(it.start).toLocalDate() == day }) add(DayMark.Entry)
+                                if (shifts.any {
+                                    schedule.config.local(it.end).toLocalDate() == day
+                                }) add(DayMark.Exit)
+                                if (shifts.any {
+                                    schedule.config.local(it.start).toLocalDate() < day &&
+                                        it.end >= day.plusDays(1).atStartOfDay(schedule.config.zone).toInstant()
+                                }) add(DayMark.Continuing)
+                                if (shifts.any { schedule.isMoved(it) }) add(DayMark.Moved)
+                                if (shifts.any { it.extra }) add(DayMark.Extra)
                                 if (schedule.daysOffOn(day).isNotEmpty()) add(DayMark.DayOff)
                                 if (isEmpty()) add(DayMark.Empty)
                             }
@@ -314,7 +321,7 @@ private fun CalendarMarker(mark: DayMark) {
     val colors = MaterialTheme.colorScheme
     val states = LocalShiftColors.current
     val tint = when (mark) {
-        DayMark.Entry, DayMark.Exit -> colors.primary
+        DayMark.Entry, DayMark.Exit, DayMark.Continuing -> colors.primary
         DayMark.Empty -> colors.onSurfaceVariant
         DayMark.Moved -> states.moved
         DayMark.Extra -> states.extra
@@ -326,6 +333,10 @@ private fun CalendarMarker(mark: DayMark) {
         when (mark) {
             DayMark.Entry -> drawRoundRect(tint, cornerRadius = CornerRadius(1.4.dp.toPx()))
             DayMark.Exit -> drawCircle(tint, radius, style = Stroke(line))
+            DayMark.Continuing -> {
+                drawLine(tint, Offset(line, size.height / 3), Offset(size.width - line, size.height / 3), line)
+                drawLine(tint, Offset(line, size.height * 2 / 3), Offset(size.width - line, size.height * 2 / 3), line)
+            }
             DayMark.Empty -> drawLine(tint, Offset(line, center.y), Offset(size.width - line, center.y), line, StrokeCap.Round)
             DayMark.Moved -> drawPath(Path().apply {
                 moveTo(center.x, 0f)
