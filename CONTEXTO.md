@@ -2,6 +2,15 @@
 
 Atualizado em 16/12/2026. O objetivo é lançar o primeiro app Android do Matheus e validar se a consulta de escalas tem uso recorrente e potencial de renda extra.
 
+## Etapa 6.1 — antecedência personalizada dos lembretes
+
+- Em **Configurações → Lembretes e notificações → Lembrete de plantão**, o controle de ativação é independente da antecedência. O formulário aceita horas e minutos de 0 a 10.080 minutos. Com o lembrete ativado, 0 h e 0 min correspondem ao início do plantão. As sugestões preenchem o formulário, e **Salvar antecedência** aplica o valor.
+- A prévia usa o próximo início válido da escala no fuso configurado, considerando folgas, extras e remarcações. Informa quando o aviso cair em dia anterior, quando o horário calculado já passou e quando não há escala disponível. A entrega continua sujeita às permissões e à execução de alarmes pelo Android.
+- `SchedulePreferences.kt` conserva `lembrete_minutos` e lê `lembrete_ativo` defensivamente. Sem a nova chave, zero continua desativado e uma antecedência legada válida e positiva continua ativada. Alterar a configuração grava a nova preferência e invalida atomicamente o disparo anterior. Desativar mantém a duração salva.
+- `ShiftReminder.kt` substitui o alarme do ciclo com o mesmo `PendingIntent` ou o cancela ao desativar. O lote inclui todas as ocorrências válidas já alcançadas pela antecedência, e o próximo alarme corresponde ao primeiro aviso futuro ainda não entregue. A recorrência, a identidade por ocorrência e instante, os registros de entrega, a importação legada e a tolerância existente de 15 minutos para inícios atrasados foram preservados.
+- Versão Android `6.1`, código `3`. A suíte preserva os 37 testes unitários e os 18 instrumentados anteriores e acrescenta 6 unitários e 1 instrumentado. A atualização em perfil isolado no Android API 37 preservou as 18 preferências da instalação de teste da Etapa 6.0.1. APK, capturas e evidências em [build/etapa6.1](build/etapa6.1/RELATORIO.md).
+- Continuam pendentes em aparelho físico a entrega com tela bloqueada e sob restrições de bateria, o fluxo com TalkBack e fontes ampliadas, a verificação no Galaxy S25 e a atualização com dados reais do usuário.
+
 ## Etapa 6.0.1 — estabilização da escala
 
 - O esquema de persistência 2 corrige a semântica da escala legada. Entradas, saídas e totais de turnos legados usam o relógio local, incluindo remarcações e extras sem duração explícita. Escalas flexíveis e extras com duração explícita mantêm minutos transcorridos. A atualização direta da Etapa 5.1 usa o fuso corrente porque essa versão não armazenava o fuso. A atualização da Etapa 6 conserva o fuso registrado.

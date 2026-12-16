@@ -31,9 +31,28 @@ internal class SchedulePreferences(context: Context) {
                 .putString("identidade_launcher", value.launcherIdentity.name)
                 .apply()
         }
-    var reminderMinutes: Int
-        get() = (preferences.all["lembrete_minutos"] as? Int)?.takeIf { it in 0..1440 } ?: 0
-        set(value) { preferences.edit().putInt("lembrete_minutos", value).apply() }
+    val reminderSettings: ReminderPreference get() = ReminderPreference.fromStored(preferences.all)
+    val reminderMinutes: Int get() = reminderSettings.minutes
+
+    fun saveReminderSettings(value: ReminderPreference): Boolean = synchronized(migrationLock) {
+        require(value.minutes in 0..MAX_REMINDER_MINUTES)
+        val raw = preferences.all
+        val edit = preferences.edit()
+            .putInt("lembrete_minutos", value.minutes)
+            .putBoolean("lembrete_ativo", value.enabled)
+            .remove("alarme_motor_v2")
+        val keys = mutableSetOf("lembrete_minutos", "lembrete_ativo", "alarme_motor_v2")
+        for (key in listOf("lembrete_minutos", "lembrete_ativo")) {
+            val previous = raw[key] ?: continue
+            if ((key == "lembrete_minutos" && previous != reminderMinutes) ||
+                (key == "lembrete_ativo" && previous !is Boolean)) {
+                val backup = recoveryKey(raw, key, previous)
+                edit.putValue(backup, previous)
+                keys.add(backup)
+            }
+        }
+        write(edit, keys)
+    }
     val lastNotified: LocalDateTime?
         get() = (preferences.all["ultimo_aviso"] as? String)?.let(::parseTimestamp)
 
@@ -247,7 +266,8 @@ internal class SchedulePreferences(context: Context) {
                         strings("ciclos_motor").size != catalog().size ||
                         (raw.containsKey("ciclos_motor") && raw["ciclos_motor"] !is Set<*>) ->
                         "Há registros de escala que precisam de revisão. Os dados originais foram preservados."
-                    raw.containsKey("lembrete_minutos") && raw["lembrete_minutos"] != reminderMinutes ->
+                    (raw.containsKey("lembrete_minutos") && raw["lembrete_minutos"] != reminderMinutes) ||
+                        (raw.containsKey("lembrete_ativo") && raw["lembrete_ativo"] !is Boolean) ->
                         "A preferência de lembrete precisa de revisão em Configurações."
                     else -> null
                 }

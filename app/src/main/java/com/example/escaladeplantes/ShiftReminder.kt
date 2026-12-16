@@ -44,12 +44,20 @@ internal class ShiftReminder(private val context: Context) {
     fun isChannelSilent(): Boolean =
         notifications.getNotificationChannel(REMINDER_CHANNEL).let { it.sound == null && !it.shouldVibrate() }
 
+    fun updateSettings(value: ReminderPreference): Boolean = synchronized(rescheduleLock) {
+        if (value != preferences.reminderSettings && !preferences.saveReminderSettings(value)) {
+            return@synchronized false
+        }
+        reschedule()
+        true
+    }
+
     fun reschedule() = synchronized(rescheduleLock) {
         val pending = PendingIntent.getBroadcast(
             context, 0, Intent(context, ShiftReminderReceiver::class.java).setAction(ALARM_ACTION),
             PendingIntent.FLAG_IMMUTABLE
         )
-        val minutes = preferences.reminderMinutes
+        val settings = preferences.reminderSettings
         val schedule = preferences.schedule()
         val now = Instant.now()
         val records = preferences.reminderRecords.toMutableSet()
@@ -63,7 +71,7 @@ internal class ShiftReminder(private val context: Context) {
             }
             imported = true
         }
-        val enabled = minutes > 0 && schedule != null && canNotify()
+        val enabled = settings.enabled && schedule != null && canNotify()
         for (visible in notifications.activeNotifications.filter { it.id == NOTIFICATION_ID }) {
             val record = records.firstOrNull { it.tag == visible.tag }
             if (!enabled || record == null ||
@@ -83,7 +91,7 @@ internal class ShiftReminder(private val context: Context) {
         val delivered = records.asSequence().filter { it.id.substringBefore('|') in aliases }
             .map { ReminderIdentity(cycle + "|" + it.id.substringAfter('|'), it.start) }.toHashSet()
         val priorTrigger = preferences.reminderTrigger(cycle)
-        val plan = planReminders(schedule, now, minutes, priorTrigger, delivered)
+        val plan = planReminders(schedule, now, settings.minutes, priorTrigger, delivered)
         for (occurrence in plan.due) {
             val record = occurrence.reminderRecord()
             notify(record.tag, schedule.config.local(occurrence.start), moved = schedule.isMoved(occurrence))
@@ -164,5 +172,5 @@ internal fun planReminders(
     val due = schedule.occurrencesStartingBetween(from, dueThrough.plusNanos(1)).filter(::undelivered)
     val next = generateSequence(schedule.nextOccurrence(dueThrough)) { schedule.nextOccurrence(it.start) }
         .first(::undelivered)
-    return ReminderBatch(due, next.start.minusSeconds(leadSeconds))
+    return ReminderBatch(due, reminderTime(next.start, lead))
 }
