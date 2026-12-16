@@ -37,7 +37,7 @@ internal fun WelcomeToRevez(onStart: () -> Unit) {
                 Modifier.semantics { heading() },
                 style = MaterialTheme.typography.headlineSmall
             )
-            Text("Informe o início de um plantão para ver seus turnos e folgas na escala 12×36.", color = colors.onSurfaceVariant)
+            Text("Configure seu regime para consultar os próximos plantões e os dias livres.", color = colors.onSurfaceVariant)
             Button(
                 onClick = onStart,
                 modifier = Modifier.fillMaxWidth().heightIn(min = Space.Touch),
@@ -48,8 +48,7 @@ internal fun WelcomeToRevez(onStart: () -> Unit) {
 }
 
 @Composable
-internal fun ShiftTimePreview(start: LocalDateTime, title: String = "Prévia do plantão") {
-    val end = start.plusHours(SHIFT_HOURS)
+internal fun ShiftTimePreview(start: LocalDateTime, title: String = "Prévia do plantão", end: LocalDateTime = start.plusHours(SHIFT_HOURS)) {
     PreviewPanel(title) {
         Text("Entrada · ${start.format(shiftDateFormat)} às ${start.format(shiftTimeFormat)}")
         Text("Saída · ${end.format(shiftDateFormat)} às ${end.format(shiftTimeFormat)}")
@@ -57,19 +56,19 @@ internal fun ShiftTimePreview(start: LocalDateTime, title: String = "Prévia do 
 }
 
 @Composable
-internal fun ReferencePreview(reference: LocalDateTime, changes: ScheduleChanges) {
-    val now = rememberShiftTime()
-    val schedule = remember(reference, changes) { ShiftSchedule(reference, changes) }
+internal fun ReferencePreview(config: ScheduleConfig, changes: ScheduleChanges) {
+    val now = rememberShiftInstant()
+    val schedule = remember(config, changes) { ShiftSchedule(config, changes) }
     val upcoming = remember(now, schedule) {
-        generateSequence(schedule.nextAfter(now), schedule::nextAfter).take(3).toList()
+        generateSequence(schedule.nextOccurrence(now)) { schedule.nextOccurrence(it.start) }
+            .take(3).toList()
     }
     PreviewPanel("Próximos 3 plantões") {
-        upcoming.forEach { start ->
-            val end = start.plusHours(SHIFT_HOURS)
-            val until = end.format(shiftTimeFormat)
-            val exit = if (start.toLocalDate() == end.toLocalDate()) until
-                else "${end.format(shiftDateFormat)} às $until"
-            Text("${start.format(shiftDateFormat)} às ${start.format(shiftTimeFormat)} até $exit")
+        upcoming.forEach { occurrence ->
+            val start = config.local(occurrence.start)
+            val end = config.local(occurrence.end)
+            Text("${start.format(shiftDateFormat)} às ${start.format(shiftTimeFormat)} até " +
+                "${end.format(shiftDateFormat)} às ${end.format(shiftTimeFormat)}")
         }
     }
 }

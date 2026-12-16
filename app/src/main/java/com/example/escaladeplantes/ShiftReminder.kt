@@ -13,8 +13,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import java.time.Instant
 import java.time.LocalDateTime
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 
 internal const val REMINDER_CHANNEL = "plantao_lembretes"
 private const val NOTIFICATION_ID = 1
@@ -46,44 +44,58 @@ internal class ShiftReminder(private val context: Context) {
     fun isChannelSilent(): Boolean =
         notifications.getNotificationChannel(REMINDER_CHANNEL).let { it.sound == null && !it.shouldVibrate() }
 
-    fun reschedule() {
+    fun reschedule() = synchronized(rescheduleLock) {
         val pending = PendingIntent.getBroadcast(
             context, 0, Intent(context, ShiftReminderReceiver::class.java).setAction(ALARM_ACTION),
             PendingIntent.FLAG_IMMUTABLE
         )
-        alarms.cancel(pending)
         val minutes = preferences.reminderMinutes
         val schedule = preferences.schedule()
-        val lastNotified = preferences.lastNotified
-        val staleNotification = lastNotified != null && schedule?.hasShift(lastNotified) != true
-        if (minutes <= 0 || staleNotification) {
-            notifications.cancel(NOTIFICATION_ID)
-        }
-        if (staleNotification) preferences.lastNotified = null
-        if (minutes <= 0 || schedule == null || !canNotify()) return
-
         val now = Instant.now()
-        val zone = ZoneId.systemDefault()
-        var start = schedule.nextReminderShift(
-            LocalDateTime.ofInstant(now, zone), lastNotified.takeUnless { staleNotification }
-        )
-        if (start.atZone(zone).toInstant() <= now) start = schedule.nextAfter(start)
-        val leadMinutes = minutes.toLong()
-        var trigger = start.atZone(zone).toInstant().minus(leadMinutes, ChronoUnit.MINUTES)
-
-        // A shift moved into the reminder window needs its notification now.
-        if (trigger <= now) {
-            notify(start, moved = schedule.originalStart(start) != start)
-            preferences.lastNotified = start
-            start = schedule.nextAfter(start)
-            trigger = start.atZone(zone).toInstant().minus(leadMinutes, ChronoUnit.MINUTES)
+        val records = preferences.reminderRecords.toMutableSet()
+        var imported = false
+        if (schedule?.config?.recurrence == Recurrence.Legacy12x36 && !preferences.legacyReminderImported) {
+            preferences.lastNotified?.let { local ->
+                val start = schedule.config.instant(local)
+                if (records.none { it.start == start }) {
+                    schedule.occurrenceStartingAt(start)?.let { records.add(it.reminderRecord()) }
+                }
+            }
+            imported = true
         }
-
-        val alarmTime = trigger.toEpochMilli()
+        val enabled = minutes > 0 && schedule != null && canNotify()
+        for (visible in notifications.activeNotifications.filter { it.id == NOTIFICATION_ID }) {
+            val record = records.firstOrNull { it.tag == visible.tag }
+            if (!enabled || record == null ||
+                schedule?.occurrenceStartingAt(record.start)?.let { it.id == record.id } != true) {
+                notifications.cancel(visible.tag, NOTIFICATION_ID)
+            }
+        }
+        if (!enabled) {
+            alarms.cancel(pending)
+            if (imported || schedule?.let { preferences.reminderTrigger(it.config.cycleId) } != null) {
+                preferences.saveReminderState(records, null, null, imported)
+            }
+            return@synchronized
+        }
+        val cycle = checkNotNull(schedule).config.cycleId
+        val aliases = preferences.equivalentCycleIds(schedule.config)
+        val delivered = records.asSequence().filter { it.id.substringBefore('|') in aliases }
+            .map { ReminderIdentity(cycle + "|" + it.id.substringAfter('|'), it.start) }.toHashSet()
+        val priorTrigger = preferences.reminderTrigger(cycle)
+        val plan = planReminders(schedule, now, minutes, priorTrigger, delivered)
+        for (occurrence in plan.due) {
+            val record = occurrence.reminderRecord()
+            notify(record.tag, schedule.config.local(occurrence.start), moved = schedule.isMoved(occurrence))
+            records.add(record)
+        }
+        val trigger = plan.trigger
+        val saved = preferences.saveReminderState(records, cycle, trigger, imported)
+        val alarmTime = (if (saved) trigger else minOf(trigger, now.plusSeconds(60))).toEpochMilli()
         if (canScheduleExactly()) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarmTime, pending)
-                return
+                return@synchronized
             } catch (_: SecurityException) {
                 // The permission may have been revoked since the check.
             }
@@ -91,14 +103,14 @@ internal class ShiftReminder(private val context: Context) {
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarmTime, pending)
     }
 
-    private fun notify(start: LocalDateTime, moved: Boolean) {
+    private fun notify(tag: String, start: LocalDateTime, moved: Boolean) {
         val openApp = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE
         )
         notifications.notify(
-            NOTIFICATION_ID,
+            tag, NOTIFICATION_ID,
             NotificationCompat.Builder(context, REMINDER_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
@@ -106,13 +118,51 @@ internal class ShiftReminder(private val context: Context) {
                 .setContentText("Entrada em ${start.format(shiftDateFormat)} às ${start.format(shiftTimeFormat)}")
                 .setContentIntent(openApp)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
                 .build()
         )
+    }
+
+    private companion object {
+        val rescheduleLock = Any()
     }
 }
 
 class ShiftReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        ShiftReminder(context).reschedule()
+        when (intent.action) {
+            ALARM_ACTION, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> ShiftReminder(context).reschedule()
+        }
     }
+}
+
+
+internal data class ReminderRecord(val id: String, val start: Instant, val end: Instant) {
+    val tag: String get() = "$id|$start"
+}
+
+private fun ShiftOccurrence.reminderRecord() = ReminderRecord(id, start, end)
+
+internal data class ReminderIdentity(val id: String, val start: Instant)
+internal data class ReminderBatch(val due: List<ShiftOccurrence>, val trigger: Instant)
+
+internal fun planReminders(
+    schedule: ShiftSchedule,
+    now: Instant,
+    lead: Int,
+    previousTrigger: Instant?,
+    delivered: Set<ReminderIdentity>
+): ReminderBatch {
+    val leadSeconds = lead * 60L
+    // Catch up only on a previously scheduled alarm and only for starts in the past 15 minutes.
+    val from = if (previousTrigger != null && previousTrigger <= now)
+        maxOf(previousTrigger, now.minusSeconds(15 * 60)) else now
+    val dueThrough = now.plusSeconds(leadSeconds)
+    fun undelivered(shift: ShiftOccurrence) = ReminderIdentity(shift.id, shift.start) !in delivered
+    val due = schedule.occurrencesStartingBetween(from, dueThrough.plusNanos(1)).filter(::undelivered)
+    val next = generateSequence(schedule.nextOccurrence(dueThrough)) { schedule.nextOccurrence(it.start) }
+        .first(::undelivered)
+    return ReminderBatch(due, next.start.minusSeconds(leadSeconds))
 }

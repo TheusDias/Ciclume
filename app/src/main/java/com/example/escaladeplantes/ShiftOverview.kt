@@ -29,6 +29,7 @@ import com.example.escaladeplantes.ui.Glyph
 import com.example.escaladeplantes.ui.StatusPill
 import com.example.escaladeplantes.ui.theme.LocalShiftColors
 import com.example.escaladeplantes.ui.theme.Space
+import java.time.Instant
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -39,23 +40,24 @@ import kotlinx.coroutines.delay
 private val shortShiftDate = DateTimeFormatter.ofPattern("EEE, dd/MM", Locale.forLanguageTag("pt-BR"))
 
 @Composable
-internal fun rememberShiftTime(): LocalDateTime {
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
+internal fun rememberShiftInstant(): Instant {
+    var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) {
         while (true) {
-            now = LocalDateTime.now()
-            delay(60_000L - now.second * 1_000L - now.nano / 1_000_000L)
+            now = Instant.now()
+            delay(60_000L - Math.floorMod(now.toEpochMilli(), 60_000L))
         }
     }
     return now
 }
 
 @Composable
-internal fun ShiftOverview(schedule: ShiftSchedule, now: LocalDateTime, onOpenDay: (LocalDate) -> Unit) {
-    val active = schedule.activeAt(now)
-    val start = active ?: schedule.nextAfter(now)
-    val end = start.plusHours(SHIFT_HOURS)
-    val remaining = Duration.between(now, if (active != null) end else start)
+internal fun ShiftOverview(schedule: ShiftSchedule, instant: Instant, onOpenDay: (LocalDate) -> Unit) {
+    val active = schedule.activeOccurrence(instant)
+    val occurrence = active ?: schedule.nextOccurrence(instant)
+    val start = schedule.config.local(occurrence.start)
+    val end = schedule.config.local(occurrence.end)
+    val remaining = Duration.between(instant, if (active != null) occurrence.end else occurrence.start)
     val colors = MaterialTheme.colorScheme
     val eventColors = LocalShiftColors.current
     val night = startsAtNight(start)
@@ -75,17 +77,18 @@ internal fun ShiftOverview(schedule: ShiftSchedule, now: LocalDateTime, onOpenDa
                 if (active != null) "Em plantão" else "Próximo plantão",
                 style = MaterialTheme.typography.titleLarge
             )
-            ShiftBadges(schedule, start)
+            ShiftBadges(schedule, start, occurrence = occurrence)
             ShiftTimes(
                 start,
+                end = end,
                 accent = if (night) eventColors.night else colors.primary,
                 leadingTimeStyle = MaterialTheme.typography.displaySmall,
                 framed = false
             )
             if (active != null) {
-                val elapsed = Duration.between(start, now).toSeconds()
+                val elapsed = Duration.between(occurrence.start, instant).seconds
                 LinearProgressIndicator(
-                    progress = { (elapsed.toFloat() / Duration.ofHours(SHIFT_HOURS).toSeconds()).coerceIn(0f, 1f) },
+                    progress = { (elapsed.toFloat() / (occurrence.minutes * 60)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                     color = colors.primary,
                     trackColor = colors.onPrimaryContainer.copy(alpha = 0.20f)
@@ -104,13 +107,13 @@ internal fun ShiftOverview(schedule: ShiftSchedule, now: LocalDateTime, onOpenDa
                 ) {
                     EmeraldIcon(Glyph.Clock, colors.onPrimaryContainer, 17.dp)
                     Text(
-                        if (remaining.toSeconds() < 60) "$timing em menos de 1 min"
+                        if (remaining.seconds < 60) "$timing em menos de 1 min"
                         else "$timing em ${durationLabel(remaining.toMinutes())}",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
                 EmeraldTextAction(Glyph.Next, "Ver detalhes") {
-                    onOpenDay(if (active != null) now.toLocalDate() else start.toLocalDate())
+                    onOpenDay(if (active != null) schedule.config.local(instant).toLocalDate() else start.toLocalDate())
                 }
             }
         }
@@ -120,7 +123,7 @@ internal fun ShiftOverview(schedule: ShiftSchedule, now: LocalDateTime, onOpenDa
 private fun startsAtNight(start: LocalDateTime) = start.hour < 6 || start.hour >= 18
 
 @Composable
-internal fun ShiftBadges(schedule: ShiftSchedule, start: LocalDateTime, showRegular: Boolean = false) {
+internal fun ShiftBadges(schedule: ShiftSchedule, start: LocalDateTime, showRegular: Boolean = false, occurrence: ShiftOccurrence? = null) {
     val colors = MaterialTheme.colorScheme
     val statuses = LocalShiftColors.current
     val night = startsAtNight(start)
@@ -133,14 +136,14 @@ internal fun ShiftBadges(schedule: ShiftSchedule, start: LocalDateTime, showRegu
             if (night) statuses.night else statuses.day,
             if (night) Glyph.Moon else Glyph.Sun
         )
-        if (schedule.isExtra(start)) {
+        if (occurrence?.extra ?: schedule.isExtra(start)) {
             StatusPill("Extra", statuses.extra, Glyph.Plus)
-        } else if (schedule.originalStart(start) != start) {
+        } else if ((occurrence?.let(schedule::isMoved) ?: (schedule.originalStart(start) != start))) {
             StatusPill("Remarcado", statuses.moved, Glyph.Swap)
         } else if (showRegular) {
             StatusPill("Regular", colors.onSurfaceVariant, Glyph.Calendar)
         }
-        StatusPill("$SHIFT_HOURS h", colors.onSurfaceVariant, Glyph.Clock)
+        StatusPill(durationLabel(occurrence?.minutes ?: schedule.minutes(start), showDays = false), colors.onSurfaceVariant, Glyph.Clock)
     }
 }
 
@@ -150,6 +153,7 @@ internal fun ShiftTimes(
     entryLabel: String = "Entrada",
     accent: Color = MaterialTheme.colorScheme.primary,
     leadingTimeStyle: TextStyle = MaterialTheme.typography.headlineMedium,
+    end: LocalDateTime = start.plusHours(SHIFT_HOURS),
     framed: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
@@ -161,7 +165,7 @@ internal fun ShiftTimes(
             maxItemsInEachRow = 2
         ) {
             ShiftTime(entryLabel, start, Glyph.Entry, accent, leadingTimeStyle, Modifier.weight(1f).widthIn(min = 102.dp))
-            ShiftTime("Saída", start.plusHours(SHIFT_HOURS), Glyph.Exit, accent, leadingTimeStyle, Modifier.weight(1f).widthIn(min = 102.dp))
+            ShiftTime("Saída", end, Glyph.Exit, accent, leadingTimeStyle, Modifier.weight(1f).widthIn(min = 102.dp))
         }
     }
     if (framed) {
@@ -204,9 +208,9 @@ private fun ShiftTime(
     }
 }
 
-internal fun durationLabel(totalMinutes: Long): String {
-    val days = totalMinutes / (24 * 60)
-    val hours = totalMinutes / 60 % 24
+internal fun durationLabel(totalMinutes: Long, showDays: Boolean = true): String {
+    val days = if (showDays) totalMinutes / (24 * 60) else 0L
+    val hours = totalMinutes / 60 - days * 24
     return when {
         days > 0 -> {
             val dayLabel = if (days == 1L) "1 dia" else "$days dias"

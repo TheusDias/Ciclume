@@ -44,7 +44,7 @@ class ShiftScheduleTest {
 
         assertTrue("01/12/2026" in off)
         assertFalse("02/12/2026" in off)
-        assertTrue("02/12/2026 às 00:00 → 12:00 (extra)" in shifts)
+        assertTrue("02/12/2026 às 00:00 → 02/12/2026 às 12:00 (extra)" in shifts)
         assertTrue("02/12/2026 às 12:00 → 03/12/2026 às 00:00" in shifts)
     }
 
