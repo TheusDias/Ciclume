@@ -30,13 +30,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,7 +53,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -104,7 +100,7 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawable(ColorDrawable(startupPalette.colors.background.toArgb()))
         reminders = ShiftReminder(this)
         setContent {
-            var reminderMinutes by remember { mutableStateOf(preferences.reminderMinutes) }
+            var reminderPreference by remember { mutableStateOf(preferences.reminderSettings) }
             var appearance by remember { mutableStateOf(initialAppearance) }
             val darkTheme = appearance.mode.isDark(isSystemInDarkTheme())
             SideEffect {
@@ -158,20 +154,21 @@ class MainActivity : ComponentActivity() {
                                 onAppearance = openAppearance,
                                 reminderSettings = {
                                     ReminderSettings(
-                                        minutes = reminderMinutes,
+                                        preference = reminderPreference,
+                                        schedule = remember { preferences.schedule() },
                                         notificationsEnabled = notificationsEnabled,
                                         exactAlarmsEnabled = exactAlarmsEnabled,
                                         channelSilent = reminderChannelSilent,
-                                        onChange = { minutes ->
-                                            reminderMinutes = minutes
-                                            preferences.reminderMinutes = minutes
-                                            refreshReminders()
-                                            if (minutes > 0 && Build.VERSION.SDK_INT >= 33 &&
+                                        onChange = { setting ->
+                                            val saved = reminders.updateSettings(setting)
+                                            if (saved) reminderPreference = setting
+                                            if (saved && setting.enabled && Build.VERSION.SDK_INT >= 33 &&
                                                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                                                 android.content.pm.PackageManager.PERMISSION_GRANTED
                                             ) {
                                                 requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                                             }
+                                            saved
                                         },
                                         onNotificationSettings = {
                                             val settings = if (reminders.canNotifyAtAppLevel()) {
@@ -258,47 +255,6 @@ private fun SettingsScreen(
         Glyph.Appearance, "Aparência", "${appearance.identity.label} · ${appearance.mode.label}",
         onClick = onAppearance
     )
-}
-
-@Composable
-private fun ReminderSettings(
-    minutes: Int,
-    notificationsEnabled: Boolean,
-    exactAlarmsEnabled: Boolean,
-    channelSilent: Boolean,
-    onChange: (Int) -> Unit,
-    onNotificationSettings: () -> Unit,
-    onExactAlarmSettings: () -> Unit
-) {
-    Column(Modifier.selectableGroup()) {
-        val options = listOf(
-            0 to "Desativado", 15 to "15 minutos antes", 30 to "30 minutos antes",
-            60 to "1 hora antes", 120 to "2 horas antes"
-        )
-        options.forEach { (value, label) ->
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = Space.Touch)
-                    .selectable(minutes == value, role = Role.RadioButton) { onChange(value) },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = minutes == value, onClick = null)
-                Text(label, Modifier.padding(start = Space.Md))
-            }
-        }
-        if (minutes > 0) {
-            if (!notificationsEnabled) {
-                Text("Ative as notificações do app para receber o lembrete.")
-                TextButton(onClick = onNotificationSettings) { Text("Abrir notificações") }
-            } else {
-                if (!exactAlarmsEnabled) {
-                    Text("O Android pode atrasar o aviso. Permita alarmes exatos para receber no horário escolhido.")
-                    TextButton(onClick = onExactAlarmSettings) { Text("Permitir alarmes exatos") }
-                }
-                if (channelSilent) Text("Os lembretes estão sem som e sem vibração nas configurações do Android.")
-                TextButton(onClick = onNotificationSettings) { Text("Som e vibração") }
-            }
-        }
-    }
 }
 
 @Composable

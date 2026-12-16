@@ -40,7 +40,7 @@ class AppearanceIntegrationTest {
             )
             store.saveReference("04/12/2026", "19:00")
             store.saveChanges(start, changes)
-            store.reminderMinutes = 30
+            assertTrue(store.saveReminderSettings(ReminderPreference(true, 30)))
             assertEquals(AppearancePreferences(mode = ThemePreference.LIGHT), store.appearance)
 
             val custom = AppearancePreferences(ThemePreference.LIGHT, BrandIdentity.AMETHYST, true, BrandIdentity.GRAPHITE)
